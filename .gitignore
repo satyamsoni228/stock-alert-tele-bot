@@ -1,0 +1,26 @@
+# Byte-compiled / cache
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.cache/
+
+# Environments
+.env
+.env.*
+venv/
+.venv/
+
+# Packaging / build
+build/
+dist/
+*.egg-info/
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/
+
+# App-specific
+.streamlit/secrets.toml
+*.log

@@ -1,0 +1,25 @@
+[
+  {
+    "name": "Test Product - iPhone 15 Pro",
+    "url": "https://www.amazon.in/dp/B0CHX1W1XY",
+    "in_stock_keywords": [
+      "add to cart",
+      "buy now"
+    ],
+    "out_of_stock_keywords": [
+      "out of stock",
+      "currently unavailable"
+    ],
+    "priority": "high",
+    "status": "\u274c Out of Stock",
+    "last_checked": "2026-01-21 18:32:33",
+    "track_price": true,
+    "target_price": 0,
+    "current_price": 18499.0,
+    "lowest_price": 18499.0,
+    "highest_price": 61990.0,
+    "price_sum": 2776810.0,
+    "price_count": 136,
+    "alert_on_price_drop": false
+  }
+]
