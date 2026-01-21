@@ -24,3 +24,6 @@ dist/
 # App-specific
 .streamlit/secrets.toml
 *.log
+
+# Never commit installers / binaries
+*.exe
