@@ -3,6 +3,9 @@ import json
 import subprocess
 import os
 import signal
+import threading
+import time
+import requests
 from datetime import datetime
 
 # Page config
@@ -15,6 +18,7 @@ st.set_page_config(
 PRODUCTS_FILE = "products.json"
 BOT_PID_FILE = "bot.pid"
 CONFIG_FILE = "config.json"
+TRIGGER_CHECK_FILE = "trigger_check.flag"
 
 # Initialize files
 if not os.path.exists(PRODUCTS_FILE):
@@ -32,18 +36,45 @@ if not os.path.exists(CONFIG_FILE):
 
 
 def load_products():
-    """Load products from JSON file"""
+    """Load products from JSON file - preserve all products"""
     try:
         with open(PRODUCTS_FILE, 'r') as f:
-            return json.load(f)
-    except:
+            products = json.load(f)
+            if not isinstance(products, list):
+                return []
+            return products
+    except FileNotFoundError:
+        # File doesn't exist - create empty list but don't overwrite if bot is running
+        return []
+    except json.JSONDecodeError:
+        st.error("⚠️ products.json is corrupted. Please check the file.")
+        return []
+    except Exception as e:
+        st.error(f"Error loading products: {e}")
         return []
 
 
 def save_products(products):
-    """Save products to JSON file"""
-    with open(PRODUCTS_FILE, 'w') as f:
-        json.dump(products, f, indent=2)
+    """Save products to JSON file - atomic write to prevent corruption"""
+    import tempfile
+    import shutil
+    
+    # Write to temp file first, then rename (atomic operation)
+    temp_file = PRODUCTS_FILE + ".tmp"
+    try:
+        with open(temp_file, 'w') as f:
+            json.dump(products, f, indent=2)
+        # Atomic rename (works on most systems)
+        if os.path.exists(PRODUCTS_FILE):
+            os.replace(temp_file, PRODUCTS_FILE)
+        else:
+            shutil.move(temp_file, PRODUCTS_FILE)
+    except Exception as e:
+        # Fallback to direct write
+        if os.path.exists(temp_file):
+            os.remove(temp_file)
+        with open(PRODUCTS_FILE, 'w') as f:
+            json.dump(products, f, indent=2)
 
 
 def load_config():
@@ -65,39 +96,66 @@ def save_config(config):
         json.dump(config, f, indent=2)
 
 
-def is_bot_running():
-    """Check if bot is currently running"""
-    if not os.path.exists(BOT_PID_FILE):
-        return False
-    
+# Initialize session state for bot process
+if 'bot_process' not in st.session_state:
+    st.session_state.bot_process = None
+if 'bot_running' not in st.session_state:
+    st.session_state.bot_running = False
+
+def trigger_immediate_check():
+    """Trigger bot to check products immediately"""
     try:
-        with open(BOT_PID_FILE, 'r') as f:
-            pid = int(f.read().strip())
-        
-        # Check if process is still running
-        os.kill(pid, 0)
+        with open(TRIGGER_CHECK_FILE, 'w') as f:
+            f.write(str(time.time()))
         return True
     except:
         return False
 
+def is_bot_running():
+    """Check if bot is currently running"""
+    if not st.session_state.bot_running:
+        return False
+    
+    if st.session_state.bot_process is None:
+        return False
+    
+    # Check if process is still alive
+    if st.session_state.bot_process.poll() is not None:
+        # Process has ended
+        st.session_state.bot_running = False
+        st.session_state.bot_process = None
+        return False
+    
+    return True
 
 def start_bot():
-    """Start the bot in background"""
+    """Start the bot in background subprocess"""
     if is_bot_running():
         return False, "Bot is already running!"
     
     try:
-        process = subprocess.Popen(['python', 'bot.py'], 
-                                   stdout=subprocess.PIPE, 
-                                   stderr=subprocess.PIPE)
+        # Stop any existing process
+        if st.session_state.bot_process is not None:
+            try:
+                st.session_state.bot_process.terminate()
+                st.session_state.bot_process.wait(timeout=2)
+            except:
+                pass
         
-        with open(BOT_PID_FILE, 'w') as f:
-            f.write(str(process.pid))
+        # Start new bot process
+        st.session_state.bot_process = subprocess.Popen(['python', 'bot.py'], 
+                                                         stdout=subprocess.PIPE, 
+                                                         stderr=subprocess.PIPE)
+        st.session_state.bot_running = True
+        
+        # Trigger immediate check
+        trigger_immediate_check()
         
         return True, "Bot started successfully!"
     except Exception as e:
+        st.session_state.bot_running = False
+        st.session_state.bot_process = None
         return False, f"Error starting bot: {str(e)}"
-
 
 def stop_bot():
     """Stop the running bot"""
@@ -105,16 +163,63 @@ def stop_bot():
         return False, "Bot is not running!"
     
     try:
-        with open(BOT_PID_FILE, 'r') as f:
-            pid = int(f.read().strip())
+        if st.session_state.bot_process is not None:
+            st.session_state.bot_process.terminate()
+            st.session_state.bot_process.wait(timeout=5)
+            st.session_state.bot_process = None
         
-        os.kill(pid, signal.SIGTERM)
-        os.remove(BOT_PID_FILE)
+        st.session_state.bot_running = False
         
         return True, "Bot stopped successfully!"
     except Exception as e:
+        st.session_state.bot_running = False
+        st.session_state.bot_process = None
         return False, f"Error stopping bot: {str(e)}"
 
+
+# Aggressive keep-alive mechanism for Streamlit Cloud
+# This prevents the app from sleeping by continuously pinging and refreshing
+def keep_alive_ping():
+    """Keep Streamlit app alive by making periodic requests"""
+    while True:
+        try:
+            time.sleep(120)  # Every 2 minutes (before 3 min timeout)
+            # Make requests to multiple services to keep app alive
+            try:
+                requests.get("https://httpbin.org/get", timeout=5)
+            except:
+                pass
+            try:
+                requests.get("https://www.google.com", timeout=5)
+            except:
+                pass
+            try:
+                requests.get("https://api.github.com", timeout=5)
+            except:
+                pass
+        except:
+            pass
+
+# Start keep-alive ping thread in background
+if 'keep_alive_started' not in st.session_state:
+    keep_alive_thread = threading.Thread(target=keep_alive_ping, daemon=True)
+    keep_alive_thread.start()
+    st.session_state.keep_alive_started = True
+
+# Continuous auto-refresh to keep Streamlit session alive
+# This is the KEY mechanism to prevent sleep
+if 'last_keepalive_refresh' not in st.session_state:
+    st.session_state.last_keepalive_refresh = time.time()
+
+# Auto-refresh every 2 minutes to keep session active
+elapsed_since_refresh = time.time() - st.session_state.last_keepalive_refresh
+if elapsed_since_refresh > 120:  # 2 minutes
+    st.session_state.last_keepalive_refresh = time.time()
+    # Silent refresh to keep app alive
+    try:
+        st.rerun()
+    except:
+        pass
 
 # Main Dashboard
 st.title("🔔 Stock Alert Dashboard")
@@ -169,6 +274,19 @@ with st.sidebar:
             st.success("Settings saved!")
     
     st.markdown("---")
+    
+    # Hidden keep-alive indicator (keeps session active)
+    if 'keepalive_counter' not in st.session_state:
+        st.session_state.keepalive_counter = 0
+    st.session_state.keepalive_counter += 1
+    
+    # Show keep-alive status
+    elapsed_keepalive = time.time() - st.session_state.last_keepalive_refresh
+    if elapsed_keepalive < 120:
+        st.caption(f"🟢 App awake ({int(120 - elapsed_keepalive)}s until refresh)")
+    else:
+        st.caption("🔄 Refreshing to stay awake...")
+    
     st.caption("Made with ❤️ by Satyam Soni")
 
 # Main Content - Tabs
@@ -177,6 +295,37 @@ tab1, tab2, tab3 = st.tabs(["📊 Products", "➕ Add Product", "📚 Help"])
 # Tab 1: View Products
 with tab1:
     st.header("Active Stock Alerts")
+    
+    # Add manual refresh button and auto-refresh indicator
+    col1, col2, col3 = st.columns([2, 1, 1])
+    with col1:
+        st.write("")  # Spacer
+    with col2:
+        if st.button("🔄 Check Now", help="Trigger immediate check of all products"):
+            if is_bot_running():
+                trigger_immediate_check()
+                st.success("✅ Check triggered! Status will update in ~10-30 seconds.")
+                st.rerun()
+            else:
+                st.warning("⚠️ Bot is not running. Start bot first!")
+    with col3:
+        # Auto-refresh every 30 seconds for status updates
+        if 'last_auto_refresh' not in st.session_state:
+            st.session_state.last_auto_refresh = time.time()
+        
+        elapsed = time.time() - st.session_state.last_auto_refresh
+        if elapsed > 30:
+            st.session_state.last_auto_refresh = time.time()
+            st.rerun()
+        else:
+            st.caption(f"🔄 Status refresh in {int(30 - elapsed)}s")
+        
+        # Show keep-alive status
+        elapsed_keepalive = time.time() - st.session_state.last_keepalive_refresh
+        if elapsed_keepalive < 120:
+            st.caption(f"🟢 Keep-alive: {int(120 - elapsed_keepalive)}s")
+        else:
+            st.caption("🔄 Refreshing...")
     
     products = load_products()
     
@@ -224,6 +373,8 @@ with tab1:
                         products.pop(idx)
                         save_products(products)
                         st.success("Product deleted!")
+                        # Force refresh to show updated list
+                        st.session_state.force_refresh = True
                         st.rerun()
                 
                 # Product details in expander
@@ -341,8 +492,19 @@ with tab2:
                 products.append(new_product)
                 save_products(products)
                 
-                st.success(f"✅ Added '{product_name}' to monitoring!")
+                # Force immediate status update
+                st.session_state.force_refresh = True
+                
+                # Trigger immediate check if bot is running
+                if is_bot_running():
+                    trigger_immediate_check()
+                    st.success(f"✅ Added '{product_name}' to monitoring! Bot will check immediately...")
+                    # Auto-refresh in 15 seconds to show updated status
+                    time.sleep(0.1)  # Small delay to ensure save completes
+                else:
+                    st.success(f"✅ Added '{product_name}' to monitoring! Start bot to begin checking.")
                 st.balloons()
+                st.rerun()
 
 # Tab 3: Help
 with tab3:
@@ -377,17 +539,23 @@ with tab3:
     
     ### 🌐 Deploying Online (24/7)
     
-    **Option 1: Streamlit Cloud (Recommended)**
-    1. Push code to GitHub
-    2. Go to share.streamlit.io
-    3. Deploy from GitHub
-    4. 100% FREE!
+    **Option 1: Streamlit Cloud (Current Setup)**
+    - ✅ Already deployed!
+    - ✅ Keep-alive mechanism prevents sleep
+    - ✅ Auto-refreshes every 2 minutes
+    - ⚠️ Free tier may sleep after 1 hour of NO activity
+    - 💡 Keep this tab open to prevent sleep
     
-    **Option 2: Render.com**
+    **Option 2: Render.com (Better for 24/7)**
     1. Go to render.com
     2. Create new Web Service
     3. Deploy from GitHub
     4. Add: `streamlit run dashboard.py`
+    5. ✅ True 24/7 uptime (free tier)
+    
+    **Option 3: Railway.app**
+    - Similar to Render
+    - $5/month for guaranteed uptime
     
     ### 💡 Tips
     

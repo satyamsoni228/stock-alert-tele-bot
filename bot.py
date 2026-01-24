@@ -23,11 +23,23 @@ def load_config():
 
 
 def load_products():
-    """Load products from JSON file"""
+    """Load products from JSON file - NEVER reset to empty list"""
     try:
         with open(PRODUCTS_FILE, 'r') as f:
-            return json.load(f)
-    except:
+            products = json.load(f)
+            # Ensure we always return a list, but never reset existing products
+            if not isinstance(products, list):
+                return []
+            return products
+    except FileNotFoundError:
+        # File doesn't exist yet - return empty but don't create it
+        return []
+    except json.JSONDecodeError:
+        # File exists but is corrupted - return empty to avoid crash
+        print("⚠️ Warning: products.json is corrupted. Please check the file.")
+        return []
+    except Exception as e:
+        print(f"⚠️ Error loading products: {e}")
         return []
 
 
@@ -35,6 +47,62 @@ def save_products(products):
     """Save products to JSON file"""
     with open(PRODUCTS_FILE, 'w') as f:
         json.dump(products, f, indent=2)
+
+def merge_product_updates(current_products, updated_products):
+    """Merge bot updates with current products file state (preserves dashboard changes)"""
+    # Reload current state from file to get latest dashboard changes
+    try:
+        file_products = load_products()
+    except:
+        file_products = []
+    
+    # Create a map of current products by name+url (unique identifier)
+    file_map = {}
+    for p in file_products:
+        key = f"{p.get('name', '')}|||{p.get('url', '')}"
+        file_map[key] = p
+    
+    # Create a map of updated products
+    updated_map = {}
+    for p in updated_products:
+        key = f"{p.get('name', '')}|||{p.get('url', '')}"
+        updated_map[key] = p
+    
+    # Merge: Keep file products, but update with bot's status/price data
+    merged = []
+    
+    # First, add all products from file (preserves dashboard adds/deletes)
+    for key, file_product in file_map.items():
+        if key in updated_map:
+            # Product exists in both - merge bot's updates
+            updated = updated_map[key]
+            # Only update bot-tracked fields, preserve everything else
+            # Always update status and last_checked if they exist in updated
+            if 'status' in updated:
+                file_product['status'] = updated['status']
+            if 'last_checked' in updated:
+                file_product['last_checked'] = updated['last_checked']
+            
+            # Merge price tracking data - always update if present in updated
+            if 'current_price' in updated:
+                file_product['current_price'] = updated['current_price']
+            if 'lowest_price' in updated:
+                file_product['lowest_price'] = updated['lowest_price']
+            if 'highest_price' in updated:
+                file_product['highest_price'] = updated['highest_price']
+            if 'price_sum' in updated:
+                file_product['price_sum'] = updated['price_sum']
+            if 'price_count' in updated:
+                file_product['price_count'] = updated['price_count']
+        
+        merged.append(file_product)
+    
+    # Add any new products from updated (shouldn't happen, but safety)
+    for key, updated_product in updated_map.items():
+        if key not in file_map:
+            merged.append(updated_product)
+    
+    return merged
 
 
 def send_telegram(message, config, urgent=False):
@@ -150,6 +218,17 @@ def check_stock(product):
 
 def main():
     """Main monitoring loop"""
+    import sys
+    
+    # Check for stop flag (from Streamlit session state if available)
+    stop_flag = None
+    try:
+        import streamlit as st
+        if hasattr(st.session_state, 'bot_stop_flag'):
+            stop_flag = st.session_state.bot_stop_flag
+    except:
+        pass
+    
     print("\n" + "="*60)
     print("🚀 STOCK ALERT BOT STARTED!")
     print("="*60)
@@ -172,7 +251,24 @@ def main():
     check_count = 0
     
     while True:
+        # Check stop flag
+        if stop_flag and stop_flag.is_set():
+            print("\n\n👋 Stopping bot (stop flag set)...")
+            send_telegram("🛑 Stock Alert Bot Stopped", config)
+            break
+        
         try:
+            # Check for immediate check trigger
+            trigger_file = "trigger_check.flag"
+            should_check_now = False
+            if os.path.exists(trigger_file):
+                try:
+                    os.remove(trigger_file)
+                    should_check_now = True
+                    print("🔔 Immediate check triggered!")
+                except:
+                    pass
+            
             # Reload config and products each loop (in case changed via dashboard)
             config = load_config()
             products = load_products()
@@ -182,6 +278,9 @@ def main():
                 time.sleep(60)
                 continue
             
+            # CRITICAL: Only update products that exist, never reset the list
+            # This ensures manually added products are never lost
+            
             check_count += 1
             now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             
@@ -190,38 +289,59 @@ def main():
             print(f"Monitoring {len(products)} product(s)")
             print(f"{'='*60}")
             
-            for idx, product in enumerate(products):
+            # Create a working copy to track updates
+            products_to_check = products.copy()
+            updated_products = []
+            
+            for idx, product in enumerate(products_to_check):
                 name = product['name']
+                url = product.get('url', '')
+                
+                # Skip if product was deleted (check current file state)
+                try:
+                    current_products = load_products()
+                    current_names_urls = {(p.get('name', ''), p.get('url', '')) for p in current_products}
+                    if (name, url) not in current_names_urls:
+                        print(f"  ⏭️  Skipping {name} - was deleted from dashboard")
+                        continue
+                except:
+                    pass
+                
                 status, price = check_stock(product)
+                
+                # Create updated product copy
+                updated_product = product.copy()
                 
                 # Update product status
                 if status is True:
-                    products[idx]['status'] = "✅ In Stock"
+                    updated_product['status'] = "✅ In Stock"
                 elif status is False:
-                    products[idx]['status'] = "❌ Out of Stock"
+                    updated_product['status'] = "❌ Out of Stock"
                 else:
-                    products[idx]['status'] = "❓ Unknown"
+                    updated_product['status'] = "❓ Unknown"
                 
-                products[idx]['last_checked'] = now
+                updated_product['last_checked'] = now
                 
                 # Update price tracking
-                if product.get('track_price', False) and price > 0:
-                    products[idx]['current_price'] = price
+                if updated_product.get('track_price', False) and price > 0:
+                    updated_product['current_price'] = price
                     
                     # Initialize price tracking
-                    if products[idx].get('lowest_price', 0) == 0:
-                        products[idx]['lowest_price'] = price
-                        products[idx]['highest_price'] = price
-                        products[idx]['price_sum'] = price
-                        products[idx]['price_count'] = 1
+                    if updated_product.get('lowest_price', 0) == 0:
+                        updated_product['lowest_price'] = price
+                        updated_product['highest_price'] = price
+                        updated_product['price_sum'] = price
+                        updated_product['price_count'] = 1
                     else:
                         # Update stats
-                        if price < products[idx]['lowest_price']:
-                            products[idx]['lowest_price'] = price
-                        if price > products[idx]['highest_price']:
-                            products[idx]['highest_price'] = price
-                        products[idx]['price_sum'] = products[idx].get('price_sum', 0) + price
-                        products[idx]['price_count'] = products[idx].get('price_count', 0) + 1
+                        if price < updated_product.get('lowest_price', 0):
+                            updated_product['lowest_price'] = price
+                        if price > updated_product.get('highest_price', 0):
+                            updated_product['highest_price'] = price
+                        updated_product['price_sum'] = updated_product.get('price_sum', 0) + price
+                        updated_product['price_count'] = updated_product.get('price_count', 0) + 1
+                
+                updated_products.append(updated_product)
                 
                 # Check if changed from OUT to IN stock
                 prev = previous_status.get(name)
@@ -229,14 +349,14 @@ def main():
                 # Stock alert
                 if status == True and (prev == False or prev is None):
                     # 🎉 BACK IN STOCK!
-                    is_urgent = product.get('priority') == 'high'
+                    is_urgent = updated_product.get('priority') == 'high'
                     
                     alert = f"🎉 <b>{name}</b> is BACK IN STOCK!\n\n"
-                    alert += f"🔗 Link: {product['url']}\n\n"
+                    alert += f"🔗 Link: {updated_product['url']}\n\n"
                     
                     if price > 0:
                         alert += f"💰 Price: ₹{price:,.0f}\n"
-                        target = product.get('target_price', 0)
+                        target = updated_product.get('target_price', 0)
                         if target > 0:
                             if price <= target:
                                 alert += f"🎯 Below target price! (Target: ₹{target:,.0f})\n"
@@ -252,8 +372,8 @@ def main():
                     print(f"  🔔 STOCK ALERT SENT!")
                 
                 # Price drop alert
-                if product.get('alert_on_price_drop', False) and price > 0:
-                    target = product.get('target_price', 0)
+                if updated_product.get('alert_on_price_drop', False) and price > 0:
+                    target = updated_product.get('target_price', 0)
                     prev_price = previous_status.get(f"{name}_price", 0)
                     
                     if target > 0 and price <= target and prev_price > target:
@@ -263,7 +383,7 @@ def main():
                         alert += f"Current Price: ₹{price:,.0f}\n"
                         alert += f"Target Price: ₹{target:,.0f}\n"
                         alert += f"You save: ₹{target - price:,.0f}! 🎉\n\n"
-                        alert += f"🔗 Link: {product['url']}\n\n"
+                        alert += f"🔗 Link: {updated_product['url']}\n\n"
                         alert += f"⏰ Time: {now}\n"
                         
                         send_telegram(alert, config, urgent=True)
@@ -273,12 +393,19 @@ def main():
                 previous_status[f"{name}_price"] = price
                 time.sleep(2)  # Delay between products
             
-            # Save updated products with status
-            save_products(products)
+            # Save updated products with status - MERGE with current file state
+            # This preserves dashboard changes (adds/deletes) while updating bot data
+            merged_products = merge_product_updates(products, updated_products)
+            save_products(merged_products)
             
-            check_interval = config.get('check_interval', 300)
-            print(f"\n😴 Sleeping {check_interval // 60} minutes...")
-            time.sleep(check_interval)
+            # If immediate check was triggered, check again in 10 seconds
+            if should_check_now:
+                print(f"\n⏰ Immediate check completed. Next check in 10 seconds...")
+                time.sleep(10)
+            else:
+                check_interval = config.get('check_interval', 300)
+                print(f"\n😴 Sleeping {check_interval // 60} minutes...")
+                time.sleep(check_interval)
             
         except KeyboardInterrupt:
             print("\n\n👋 Stopping bot...")
