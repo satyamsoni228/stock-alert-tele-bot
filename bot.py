@@ -399,15 +399,47 @@ def main():
                 previous_status[f"{name}_price"] = price
                 time.sleep(2)  # Delay between products
             
-            # Save updated products with status - MERGE with current file state
-            # This preserves dashboard changes (adds/deletes) while updating bot data
-            merged_products = merge_product_updates(products, updated_products)
-            save_products(merged_products)
-            
-            # Mark first check as done
-            if first_check:
-                first_check = False
-                print(f"\n✅ First check completed! Status updated.")
+            # Save updated products with status
+            # Reload current file state first to preserve any dashboard changes
+            try:
+                current_file_products = load_products()
+                # Create a map of current products
+                current_map = {}
+                for p in current_file_products:
+                    key = f"{p.get('name', '')}|||{p.get('url', '')}"
+                    current_map[key] = p
+                
+                # Update current products with bot's status updates
+                for updated in updated_products:
+                    key = f"{updated.get('name', '')}|||{updated.get('url', '')}"
+                    if key in current_map:
+                        # Update status and last_checked
+                        current_map[key]['status'] = updated.get('status', current_map[key].get('status', 'Unknown'))
+                        current_map[key]['last_checked'] = updated.get('last_checked', current_map[key].get('last_checked', 'Never'))
+                        # Update price tracking
+                        if 'current_price' in updated:
+                            current_map[key]['current_price'] = updated['current_price']
+                        if 'lowest_price' in updated:
+                            current_map[key]['lowest_price'] = updated['lowest_price']
+                        if 'highest_price' in updated:
+                            current_map[key]['highest_price'] = updated['highest_price']
+                        if 'price_sum' in updated:
+                            current_map[key]['price_sum'] = updated['price_sum']
+                        if 'price_count' in updated:
+                            current_map[key]['price_count'] = updated['price_count']
+                
+                # Save the merged products
+                final_products = list(current_map.values())
+                save_products(final_products)
+                print(f"✅ Saved {len(final_products)} product(s) with updated status")
+            except Exception as e:
+                print(f"❌ Error saving products: {e}")
+                # Fallback: just save updated products
+                try:
+                    save_products(updated_products)
+                    print(f"⚠️ Saved {len(updated_products)} product(s) (fallback mode)")
+                except Exception as e2:
+                    print(f"❌ CRITICAL: Could not save products: {e2}")
             
             # Mark first check as done
             if first_check:
