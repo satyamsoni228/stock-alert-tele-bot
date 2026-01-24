@@ -145,15 +145,13 @@ def start_bot():
                 pass
         
         # Start new bot process - use detach to survive reruns
+        # IMPORTANT: Don't pipe stdout/stderr on Streamlit Cloud - let it print to logs
         if os.name == 'nt':  # Windows
             process = subprocess.Popen(['python', 'bot.py'], 
-                                     stdout=subprocess.PIPE, 
-                                     stderr=subprocess.PIPE,
                                      creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
-        else:  # Unix/Linux
+        else:  # Unix/Linux (Streamlit Cloud)
+            # On Streamlit Cloud, let output go to logs (don't pipe) so we can see errors
             process = subprocess.Popen(['python', 'bot.py'], 
-                                     stdout=subprocess.PIPE, 
-                                     stderr=subprocess.PIPE,
                                      start_new_session=True)
         
         # Save PID to file (persistent across reruns)

@@ -249,6 +249,7 @@ def main():
     # Track status to detect changes
     previous_status = {}
     check_count = 0
+    first_check = True  # Flag to do immediate first check
     
     while True:
         # Check stop flag
@@ -258,7 +259,7 @@ def main():
             break
         
         try:
-            # Check for immediate check trigger
+            # Check for immediate check trigger OR first check
             trigger_file = "trigger_check.flag"
             should_check_now = False
             if os.path.exists(trigger_file):
@@ -268,6 +269,11 @@ def main():
                     print("🔔 Immediate check triggered!")
                 except:
                     pass
+            
+            # On first check, ALWAYS check immediately (don't wait for interval)
+            if first_check:
+                should_check_now = True
+                print("🚀 FIRST CHECK - Checking immediately!")
             
             # Reload config and products each loop (in case changed via dashboard)
             config = load_config()
@@ -397,6 +403,16 @@ def main():
             # This preserves dashboard changes (adds/deletes) while updating bot data
             merged_products = merge_product_updates(products, updated_products)
             save_products(merged_products)
+            
+            # Mark first check as done
+            if first_check:
+                first_check = False
+                print(f"\n✅ First check completed! Status updated.")
+            
+            # Mark first check as done
+            if first_check:
+                first_check = False
+                print(f"\n✅ First check completed! Status updated.")
             
             # If immediate check was triggered, check again in 10 seconds
             if should_check_now:
