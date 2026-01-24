@@ -176,11 +176,17 @@ def check_stock(product):
     """Check if product is in stock and get price"""
     try:
         headers = {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+            'Accept-Language': 'en-US,en;q=0.5',
+            'Accept-Encoding': 'gzip, deflate, br',
+            'Connection': 'keep-alive',
+            'Upgrade-Insecure-Requests': '1'
         }
         
         print(f"  Checking: {product['name']}...")
-        response = requests.get(product['url'], headers=headers, timeout=15)
+        print(f"  URL: {product['url']}")
+        response = requests.get(product['url'], headers=headers, timeout=20)
         
         if response.status_code != 200:
             print(f"  ⚠️  Error: HTTP {response.status_code}")
@@ -188,6 +194,20 @@ def check_stock(product):
         
         page_text = response.text
         page_text_lower = page_text.lower()
+        page_length = len(page_text)
+        
+        print(f"  Page loaded: {page_length} characters")
+        
+        # Check if page is JavaScript-rendered (very small HTML, likely SPA)
+        is_js_rendered = page_length < 10000 and ('<div id="body">' in page_text or 'vue' in page_text_lower or 'react' in page_text_lower or 'angular' in page_text_lower)
+        
+        if is_js_rendered:
+            print(f"  ⚠️  JavaScript-rendered page detected (SPA)")
+            print(f"  ⚠️  Cannot check stock without browser automation")
+            print(f"  💡 Suggestion: Use Selenium/Playwright or check API endpoints")
+            # For JS sites, we can't determine status from HTML alone
+            # Return None (unknown) but don't fail completely
+            return None, 0
         
         # Extract price if tracking enabled
         price = 0
@@ -199,20 +219,23 @@ def check_stock(product):
         # Check if OUT of stock
         for keyword in product['out_of_stock_keywords']:
             if keyword.lower() in page_text_lower:
-                print(f"  ❌ Out of stock")
+                print(f"  ❌ Out of stock (found: '{keyword}')")
                 return False, price
         
         # Check if IN stock
         for keyword in product['in_stock_keywords']:
             if keyword.lower() in page_text_lower:
-                print(f"  ✅ IN STOCK!")
+                print(f"  ✅ IN STOCK! (found: '{keyword}')")
                 return True, price
         
-        print(f"  ❓ Status unclear")
+        print(f"  ❓ Status unclear - no keywords found")
+        print(f"  💡 Page might be JavaScript-rendered or keywords need updating")
         return None, price
         
     except Exception as e:
         print(f"  ✗ Error: {e}")
+        import traceback
+        traceback.print_exc()
         return None, 0
 
 
