@@ -96,12 +96,6 @@ def save_config(config):
         json.dump(config, f, indent=2)
 
 
-# Initialize session state for bot process
-if 'bot_process' not in st.session_state:
-    st.session_state.bot_process = None
-if 'bot_running' not in st.session_state:
-    st.session_state.bot_running = False
-
 def trigger_immediate_check():
     """Trigger bot to check products immediately"""
     try:
@@ -112,21 +106,27 @@ def trigger_immediate_check():
         return False
 
 def is_bot_running():
-    """Check if bot is currently running"""
-    if not st.session_state.bot_running:
+    """Check if bot is currently running using PID file (persistent across reruns)"""
+    if not os.path.exists(BOT_PID_FILE):
         return False
     
-    if st.session_state.bot_process is None:
+    try:
+        with open(BOT_PID_FILE, 'r') as f:
+            pid = int(f.read().strip())
+        
+        # Check if process is still running
+        try:
+            os.kill(pid, 0)  # Signal 0 just checks if process exists
+            return True
+        except (OSError, ProcessLookupError):
+            # Process doesn't exist, remove stale PID file
+            try:
+                os.remove(BOT_PID_FILE)
+            except:
+                pass
+            return False
+    except (ValueError, FileNotFoundError):
         return False
-    
-    # Check if process is still alive
-    if st.session_state.bot_process.poll() is not None:
-        # Process has ended
-        st.session_state.bot_running = False
-        st.session_state.bot_process = None
-        return False
-    
-    return True
 
 def start_bot():
     """Start the bot in background subprocess"""
@@ -134,27 +134,42 @@ def start_bot():
         return False, "Bot is already running!"
     
     try:
-        # Stop any existing process
-        if st.session_state.bot_process is not None:
+        # Stop any existing process (cleanup)
+        if os.path.exists(BOT_PID_FILE):
             try:
-                st.session_state.bot_process.terminate()
-                st.session_state.bot_process.wait(timeout=2)
+                with open(BOT_PID_FILE, 'r') as f:
+                    old_pid = int(f.read().strip())
+                    os.kill(old_pid, signal.SIGTERM)
+                os.remove(BOT_PID_FILE)
             except:
                 pass
         
-        # Start new bot process
-        st.session_state.bot_process = subprocess.Popen(['python', 'bot.py'], 
-                                                         stdout=subprocess.PIPE, 
-                                                         stderr=subprocess.PIPE)
-        st.session_state.bot_running = True
+        # Start new bot process - use detach to survive reruns
+        if os.name == 'nt':  # Windows
+            process = subprocess.Popen(['python', 'bot.py'], 
+                                     stdout=subprocess.PIPE, 
+                                     stderr=subprocess.PIPE,
+                                     creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+        else:  # Unix/Linux
+            process = subprocess.Popen(['python', 'bot.py'], 
+                                     stdout=subprocess.PIPE, 
+                                     stderr=subprocess.PIPE,
+                                     start_new_session=True)
+        
+        # Save PID to file (persistent across reruns)
+        with open(BOT_PID_FILE, 'w') as f:
+            f.write(str(process.pid))
         
         # Trigger immediate check
         trigger_immediate_check()
         
         return True, "Bot started successfully!"
     except Exception as e:
-        st.session_state.bot_running = False
-        st.session_state.bot_process = None
+        if os.path.exists(BOT_PID_FILE):
+            try:
+                os.remove(BOT_PID_FILE)
+            except:
+                pass
         return False, f"Error starting bot: {str(e)}"
 
 def stop_bot():
@@ -163,17 +178,26 @@ def stop_bot():
         return False, "Bot is not running!"
     
     try:
-        if st.session_state.bot_process is not None:
-            st.session_state.bot_process.terminate()
-            st.session_state.bot_process.wait(timeout=5)
-            st.session_state.bot_process = None
+        with open(BOT_PID_FILE, 'r') as f:
+            pid = int(f.read().strip())
         
-        st.session_state.bot_running = False
+        # Terminate the process
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass  # Process already dead
+        
+        # Remove PID file
+        if os.path.exists(BOT_PID_FILE):
+            os.remove(BOT_PID_FILE)
         
         return True, "Bot stopped successfully!"
     except Exception as e:
-        st.session_state.bot_running = False
-        st.session_state.bot_process = None
+        if os.path.exists(BOT_PID_FILE):
+            try:
+                os.remove(BOT_PID_FILE)
+            except:
+                pass
         return False, f"Error stopping bot: {str(e)}"
 
 
@@ -305,7 +329,8 @@ with tab1:
             if is_bot_running():
                 trigger_immediate_check()
                 st.success("✅ Check triggered! Status will update in ~10-30 seconds.")
-                st.rerun()
+                # Don't rerun immediately - let status update naturally
+                time.sleep(0.5)  # Small delay to ensure trigger file is written
             else:
                 st.warning("⚠️ Bot is not running. Start bot first!")
     with col3:
@@ -352,8 +377,21 @@ with tab1:
                     
                     status = product.get('status', 'Unknown')
                     last_checked = product.get('last_checked', 'Never')
-                    st.caption(f"Status: {status}")
-                    st.caption(f"Last checked: {last_checked}")
+                    
+                    # Show status with color coding
+                    if '✅' in status or 'In Stock' in status:
+                        st.success(f"Status: {status}")
+                    elif '❌' in status or 'Out of Stock' in status:
+                        st.error(f"Status: {status}")
+                    elif 'Checking' in status or status == 'Unknown':
+                        st.warning(f"Status: {status}")
+                    else:
+                        st.caption(f"Status: {status}")
+                    
+                    if last_checked == 'Never':
+                        st.caption(f"⏰ Last checked: {last_checked} - Bot needs to run first!")
+                    else:
+                        st.caption(f"⏰ Last checked: {last_checked}")
                     
                     # Show price info if tracking
                     if product.get('track_price', False):
